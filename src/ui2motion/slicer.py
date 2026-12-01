@@ -326,6 +326,14 @@ def list_jsx_sections(sliced: ComponentSlice) -> list[tuple[int, str, int, int]]
     if root_jsx is None:
         return []
 
+    # Unwrap single-child wrappers (<LazyMotion>, <MotionConfig>, outer <section>/<main>)
+    while True:
+        jsx_children = [c for c in root_jsx.children if c.type == "jsx_element"]
+        if len(jsx_children) == 1:
+            root_jsx = jsx_children[0]
+        else:
+            break
+
     idx = 0
     for child in root_jsx.children:
         if child.type == "jsx_element":
