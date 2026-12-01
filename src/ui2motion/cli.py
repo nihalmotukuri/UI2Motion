@@ -79,7 +79,7 @@ def upgrade(
     sec_list = list_jsx_sections(base_slice)
     if section is not None:
         targets = [slice_jsx_section(base_slice, section)]
-    elif (base_slice.end_line - base_slice.start_line) > 200 and len(sec_list) >= 2:
+    elif (base_slice.end_line - base_slice.start_line) > 120 and len(sec_list) >= 2:
         console.print(
             f"[bold cyan]Auto-chunking large component[/bold cyan] ({base_slice.end_line - base_slice.start_line + 1} lines) "
             f"into {len(sec_list)} JSX sections..."
