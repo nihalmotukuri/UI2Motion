@@ -215,7 +215,6 @@ def _sanitize_motion_on_router_links(code: str) -> str:
     motion_props = r"(?:whileHover|whileTap|whileInView|initial|animate|exit|variants|viewport|transition)"
     def _clean_link_open_tag(match: re.Match[str]) -> str:
         tag = match.group(0)
-        # Remove motion_prop={...} attributes from <Link ...>
         cleaned = re.sub(
             rf"\s+{motion_props}=\{{(?:[^{{}}]|\{{(?:[^{{}}]|\{{[^{{}}]*\}})*\}})*\}}",
             "",
@@ -226,26 +225,21 @@ def _sanitize_motion_on_router_links(code: str) -> str:
     return re.sub(r"<Link\b[^>]*>", _clean_link_open_tag, code, flags=re.DOTALL)
 
 
-def _sanitize_motion_on_router_links(code: str) -> str:
-    """Strip Framer Motion gesture/animation props if placed directly on react-router <Link>."""
-    motion_props = r"(?:whileHover|whileTap|whileInView|initial|animate|exit|variants|viewport|transition)"
-    def _clean_link_open_tag(match: re.Match[str]) -> str:
-        tag = match.group(0)
-        # Remove motion_prop={...} attributes from <Link ...>
-        cleaned = re.sub(
-            rf"\s+{motion_props}=\{{(?:[^{{}}]|\{{(?:[^{{}}]|\{{[^{{}}]*\}})*\}})*\}}",
-            "",
-            tag,
-        )
-        return cleaned
-
-    return re.sub(r"<Link\b[^>]*>", _clean_link_open_tag, code, flags=re.DOTALL)
+def _align_motion_namespace(code: str, existing_imports: list[str]) -> str:
+    """Align <motion.*> tags with `m` when LazyMotion (`m`) is imported instead of `motion`, or ensure `motion` import."""
+    imported_by_mod = _extract_imported_symbols_by_source(existing_imports)
+    motion_mod = next((m for m in ("motion/react", "framer-motion") if m in imported_by_mod), None)
+    if motion_mod:
+        syms = imported_by_mod[motion_mod]
+        if "m" in syms and "motion" not in syms:
+            code = re.sub(r"<(/?)motion\.", r"<\1m.", code)
+    return code
 
 
 def splice_component_back(sliced: ComponentSlice, patched_tsx: str) -> str:
     """Merge patched component code and any newly added imports back into the full file."""
     patched_tsx = _sanitize_motion_on_router_links(patched_tsx)
-    patched_tsx = _sanitize_motion_on_router_links(patched_tsx)
+    patched_tsx = _align_motion_namespace(patched_tsx, sliced.imports)
     if sliced.is_whole_file:
         return patched_tsx
 
@@ -274,6 +268,10 @@ def splice_component_back(sliced: ComponentSlice, patched_tsx: str) -> str:
             ]
             lines = sliced.full_file_code.splitlines()
             lines[sliced.start_line - 1 : sliced.end_line] = jsx_lines
+            merged = "\n".join(lines)
+            if "<motion." in merged and not re.search(r"\bimport\b[^;]*\bmotion\b", merged):
+                pkg = "motion/react" if any("motion/react" in imp for imp in sliced.imports) else "framer-motion"
+                new_imports.append(f'import {{ motion }} from "{pkg}"')
             if new_imports:
                 last_import_idx = 0
                 for idx, line in enumerate(lines):
