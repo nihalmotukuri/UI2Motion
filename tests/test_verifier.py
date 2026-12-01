@@ -99,3 +99,14 @@ export function Card() {
     res = verify_patch(orig, unused, runtime="framer-motion")
     assert not res.passed
     assert any("never applied" in e for e in res.errors)
+
+def test_sanitize_converts_logical_and_motion_prop_to_ternary() -> None:
+    dirty = """
+import { motion, useReducedMotion } from 'motion/react';
+export function Card() {
+  const reducedMotion = useReducedMotion();
+  return <motion.article whileHover={!reducedMotion && { y: -4, scale: 1.02 }}>Hi</motion.article>;
+}
+"""
+    cleaned = sanitize_motion_output(dirty)
+    assert "whileHover={!reducedMotion ? { y: -4, scale: 1.02 } : undefined}" in cleaned

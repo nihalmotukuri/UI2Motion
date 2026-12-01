@@ -334,6 +334,28 @@ def sanitize_motion_output(tsx_code: str) -> str:
         r'\1 as const',
         result,
     )
+    # Auto-wire `initial={{ ... }}` -> `initial={reducedMotion ? false : { ... }}` if reducedMotion is declared
+    rm_match = re.search(r"const\s+(\w+)\s*=\s*useReducedMotion\s*\(\s*\)", result)
+    if rm_match:
+        rm_var = rm_match.group(1)
+        result = re.sub(
+            r"\binitial=\{\s*(\{[^{}]*\})\s*\}",
+            rf"initial={{{rm_var} ? false : \1}}",
+            result,
+        )
+
+    # Normalize `!reducedMotion && { ... }` to TS-safe `!reducedMotion ? { ... } : undefined`
+    result = re.sub(
+        r'\{\s*!\s*(\w+)\s*&&\s*(\{[^{}]*\})\s*\}',
+        r'{!\1 ? \2 : undefined}',
+        result,
+    )
+    # Normalize `!reducedMotion && { ... }` to TS-safe `!reducedMotion ? { ... } : undefined`
+    result = re.sub(
+        r'\{\s*!\s*(\w+)\s*&&\s*(\{[^{}]*\})\s*\}',
+        r'{!\1 ? \2 : undefined}',
+        result,
+    )
     return result
 
 
