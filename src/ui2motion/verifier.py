@@ -36,7 +36,7 @@ def check_motion_rules(tsx_code: str, runtime: str) -> list[str]:
     errors: list[str] = []
 
     prop_pattern = re.compile(
-        r"""(?:animate|initial|exit|whileHover|whileTap|to|from|fromTo)\s*[:(]\s*\{[^}]*\b("""
+        r"""(?:animate|initial|exit|whileHover|whileTap|whileInView|to|from|fromTo)\s*(?:=\s*\{\s*\{|[:(]\s*\{)[^}]*\b("""
         + "|".join(FORBIDDEN_ANIMATED_PROPS)
         + r""")\s*:""",
         re.DOTALL,
@@ -124,8 +124,22 @@ def check_jsx_structure_preservation(original_tsx: str, patched_tsx: str) -> lis
     orig_texts = _collect_jsx_texts(original_tsx)
     patched_texts = _collect_jsx_texts(patched_tsx)
 
-    dropped = [txt for txt, cnt in orig_texts.items() if patched_texts[txt] < cnt]
-    duplicated = [txt for txt, cnt in patched_texts.items() if cnt > orig_texts[txt]]
+    full_patched = " ".join(patched_texts.elements())
+    full_orig = " ".join(orig_texts.elements())
+    compact_patched = "".join(patched_texts.elements()).replace(" ", "")
+    compact_orig = "".join(orig_texts.elements()).replace(" ", "")
+
+    dropped = [
+        txt for txt, cnt in orig_texts.items()
+        if patched_texts[txt] < cnt
+        and full_patched.count(txt) < full_orig.count(txt)
+        and compact_patched.count(txt.replace(" ", "")) < compact_orig.count(txt.replace(" ", ""))
+    ]
+    duplicated = [
+        txt for txt, cnt in patched_texts.items()
+        if cnt > orig_texts[txt]
+        and full_patched.count(txt) > full_orig.count(txt)
+    ]
 
     if dropped:
         sample = ", ".join(f"'{t}'" for t in dropped[:4])
@@ -161,6 +175,158 @@ def check_tsc_syntax(patched_tsx: str, tsc_bin: str | None = None, project_root:
             ]
             return real_errors[:5]
     return []
+
+
+
+NON_INTERACTIVE_MOTION_TAGS = {
+    "motion.circle",
+    "motion.svg",
+    "motion.path",
+    "motion.rect",
+    "motion.line",
+    "motion.header",
+    "motion.footer",
+    "motion.section",
+    "motion.main",
+    "motion.nav",
+    "motion.ul",
+    "motion.ol",
+    "motion.p",
+    "motion.h1",
+    "motion.h2",
+    "motion.h3",
+    "motion.h4",
+    "motion.h5",
+    "motion.h6",
+}
+
+
+HTML_PROMOTABLE_TAGS = {
+    "div", "span", "p", "a", "button",
+    "h1", "h2", "h3", "h4", "h5", "h6",
+    "section", "article", "header", "footer", "nav", "main", "aside",
+    "ul", "ol", "li", "img",
+}
+
+MOTION_ONLY_PROPS = {
+    "whileHover", "whileTap", "whileInView", "initial", "animate", "exit", "variants", "viewport",
+}
+
+
+def sanitize_motion_output(tsx_code: str) -> str:
+    # Fix <motion.div className="X" ...><Link to="Y">...</Link></motion.div> -> preserve button flex layout on <Link>
+    tsx_code = re.sub(
+        r'<motion\.div\b([^>]*?)\bclassName=(["\'][^"\']+["\'])([^>]*)>\s*<Link\b(?![^>]*\bclassName=)([^>]*)>(.*?)</Link>\s*</motion\.div>',
+        r'<motion.span className="inline-flex"\1\3><Link className=\2\4>\5</Link></motion.span>',
+        tsx_code,
+        flags=re.DOTALL,
+    )
+    """Deterministically clean JSX comments, promote plain HTML tags with motion props, and narrow Framer Motion types."""
+    # 1. Strip invalid HTML comments <!-- ... --> inside JSX & collapse doubled em-dashes
+    tsx_code = re.sub(r"<!--.*?-->", "", tsx_code, flags=re.DOTALL)
+    tsx_code = re.sub(r"—+\s*", "—", tsx_code)
+    # Remove misplaced `viewport: { ... }` nested inside `transition={{ ... }}`
+    tsx_code = re.sub(r",\s*viewport\s*:\s*\{[^{}]*\}", "", tsx_code)
+
+    source_bytes = tsx_code.encode("utf-8")
+    tree = Parser(TSX_LANGUAGE).parse(source_bytes)
+    edits: list[tuple[int, int, bytes]] = []
+
+    def _walk(node: Node) -> None:
+        if node.type == "jsx_element":
+            open_tag = next((c for c in node.children if c.type == "jsx_opening_element"), None)
+            close_tag = next((c for c in node.children if c.type == "jsx_closing_element"), None)
+            if open_tag is not None:
+                name_node = open_tag.child_by_field_name("name")
+                tag_name = (
+                    source_bytes[name_node.start_byte : name_node.end_byte].decode("utf-8", errors="replace")
+                    if name_node
+                    else ""
+                )
+                attrs = [c for c in open_tag.children if c.type == "jsx_attribute"]
+                attr_names = {
+                    source_bytes[a.children[0].start_byte : a.children[0].end_byte].decode("utf-8", errors="replace")
+                    for a in attrs
+                    if a.children
+                }
+                # Promote plain HTML tag (<p initial={...}>) -> (<motion.p initial={...}>)
+                if tag_name in HTML_PROMOTABLE_TAGS and (attr_names & MOTION_ONLY_PROPS) and name_node is not None:
+                    promoted = f"motion.{tag_name}".encode("utf-8")
+                    edits.append((name_node.start_byte, name_node.end_byte, promoted))
+                    if close_tag is not None:
+                        close_name = close_tag.child_by_field_name("name")
+                        if close_name is not None:
+                            edits.append((close_name.start_byte, close_name.end_byte, promoted))
+                    tag_name = f"motion.{tag_name}"
+                # Also align mismatched closing tag (<motion.h2 ...> ... </h2> -> </motion.h2>)
+                elif tag_name.startswith("motion.") and close_tag is not None:
+                    close_name = close_tag.child_by_field_name("name")
+                    if close_name is not None:
+                        close_str = source_bytes[close_name.start_byte : close_name.end_byte].decode("utf-8", errors="replace")
+                        if close_str == tag_name.split(".", 1)[1]:
+                            edits.append((close_name.start_byte, close_name.end_byte, tag_name.encode("utf-8")))
+
+                for attr in attrs:
+                    aname = (
+                        source_bytes[attr.children[0].start_byte : attr.children[0].end_byte].decode("utf-8", errors="replace")
+                        if attr.children
+                        else ""
+                    )
+                    if tag_name in NON_INTERACTIVE_MOTION_TAGS and aname in ("whileHover", "whileTap"):
+                        start_b = attr.start_byte
+                        while start_b > 0 and source_bytes[start_b - 1 : start_b] in (b" ", b"\t"):
+                            start_b -= 1
+                        edits.append((start_b, attr.end_byte, b""))
+                    elif tag_name == "Link" and (aname in MOTION_ONLY_PROPS or aname == "transition"):
+                        start_b = attr.start_byte
+                        while start_b > 0 and source_bytes[start_b - 1 : start_b] in (b" ", b"\t"):
+                            start_b -= 1
+                        edits.append((start_b, attr.end_byte, b""))
+
+        elif node.type == "jsx_self_closing_element":
+            name_node = node.child_by_field_name("name")
+            tag_name = (
+                source_bytes[name_node.start_byte : name_node.end_byte].decode("utf-8", errors="replace")
+                if name_node
+                else ""
+            )
+            attrs = [c for c in node.children if c.type == "jsx_attribute"]
+            attr_names = {
+                source_bytes[a.children[0].start_byte : a.children[0].end_byte].decode("utf-8", errors="replace")
+                for a in attrs
+                if a.children
+            }
+            if tag_name in HTML_PROMOTABLE_TAGS and (attr_names & MOTION_ONLY_PROPS) and name_node is not None:
+                edits.append((name_node.start_byte, name_node.end_byte, f"motion.{tag_name}".encode("utf-8")))
+                tag_name = f"motion.{tag_name}"
+            for attr in attrs:
+                aname = (
+                    source_bytes[attr.children[0].start_byte : attr.children[0].end_byte].decode("utf-8", errors="replace")
+                    if attr.children
+                    else ""
+                )
+                if tag_name in NON_INTERACTIVE_MOTION_TAGS and aname in ("whileHover", "whileTap"):
+                    start_b = attr.start_byte
+                    while start_b > 0 and source_bytes[start_b - 1 : start_b] in (b" ", b"\t"):
+                        start_b -= 1
+                    edits.append((start_b, attr.end_byte, b""))
+
+        for child in node.children:
+            _walk(child)
+
+    _walk(tree.root_node)
+
+    cleaned = bytearray(source_bytes)
+    for start_b, end_b, replacement in sorted(edits, key=lambda x: x[0], reverse=True):
+        cleaned[start_b:end_b] = replacement
+
+    result = cleaned.decode("utf-8", errors="replace")
+    result = re.sub(
+        r'(\bease\s*:\s*["\'](?:easeIn|easeOut|easeInOut|linear|circIn|circOut|circInOut|backIn|backOut|backInOut|anticipate)["\'])(?!\s+as\s+const)',
+        r'\1 as const',
+        result,
+    )
+    return result
 
 
 def verify_patch(

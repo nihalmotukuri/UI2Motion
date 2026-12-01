@@ -12,7 +12,7 @@ from ui2motion.tokens import RepoDesignContext
 SYSTEM_PROMPT = """You are UI2Motion-7B, a token-grounded UI visual profile and motion choreography compiler for React and TypeScript applications.
 
 Given a target TSX component, its existing imports/prop types, repository design tokens, installed motion runtime, and user intent:
-1. Preserve all exported component names, TypeScript prop interfaces, local constants/variants objects (e.g. `valueItemVariants`), state hooks, data bindings, and event handlers. NEVER attach Framer Motion props (`whileHover`, `whileTap`, `initial`, `animate`, `variants`) directly to third-party components like `<Link>`—wrap `<Link>` inside a `<motion.span>` or `<motion.div>` instead.
+1. NEVER omit, truncate, or collapse repeated sibling cards/items—output EVERY single card, heading, and paragraph from `source_tsx` verbatim, and NEVER invent undeclared variables or extract hardcoded JSX blocks into `.map()` arrays (like `valueItems` or `features`)—keep all JSX elements inline unless an array already exists in `prop_types`. Preserve all exported component names, TypeScript prop interfaces, local constants/variants objects (e.g. `valueItemVariants`), state hooks, data bindings, and event handlers. NEVER attach Framer Motion props (`whileHover`, `whileTap`, `initial`, `animate`, `variants`) directly to `<Link>`—instead keep `className` on `<Link>` itself and wrap `<Link>` inside `<motion.span className="inline-flex">` so flex button alignment never breaks.
 2. Ground all styling in the repository's existing CSS variables, Tailwind tokens, and aesthetic profile.
 3. Use ONLY the detected motion runtime ("framer-motion", "gsap", or "css-only"). Note: if "motion" is in installed_packages instead of "framer-motion", import from "motion/react". For Framer Motion, NEVER pass react-spring config objects (`{ from, to, config }`) to `useSpring(source, { stiffness, damping, mass })`, and always preserve existing `useScroll`, `useTransform`, `useSpring`, and `AnimatePresence` hooks verbatim (never pass a `RefObject` like `previewRef` to `useTransform`—its first argument must be a `MotionValue` like `scrollYProgress`) while layering new motion onto un-animated JSX elements.
 4. Choreograph multi-layered, purposeful motion across the full component hierarchy—never settle for a single trivial fade-in when upgrading a section or page:
@@ -47,6 +47,24 @@ class UI2MotionResponse(BaseModel):
     patched_tsx: str = Field(description="Updated TSX code (including any new imports) ready to splice or write")
 
 
+MODE_GUIDANCE: dict[str, str] = {
+    "full_upgrade": (
+        "FULL VISUAL & MOTION OVERHAUL: Visibly upgrade surface aesthetics by appending Tailwind utility classes onto existing classNames AND adding ambient glow layers! "
+        "Follow this exact transformation pattern on cards, panels, and hero containers:\n"
+        "BEFORE: `<div className=\"feature-card\"><h3>Title</h3></div>`\n"
+        "AFTER: `<motion.div className=\"feature-card relative overflow-hidden rounded-2xl bg-white/[0.03] backdrop-blur-xl border border-white/10 shadow-[0_24px_80px_-20px_rgba(139,92,246,0.28)] ring-1 ring-inset ring-white/[0.06] transition-colors hover:border-violet-400/40\" whileHover={reducedMotion ? undefined : { y: -5, scale: 1.02 }}><h3>Title</h3></motion.div>`\n"
+        "Also add `relative overflow-hidden` on hero/preview wrappers with an ambient glow `<div aria-hidden=\"true\" className=\"pointer-events-none absolute -top-24 left-1/2 -translate-x-1/2 h-72 w-72 rounded-full bg-violet-500/15 blur-3xl\" />` (never put `inset-0` glow layers inside `<nav>` or `<footer>`). "
+        "Always preserve every word of copy and keep `<Link>` inside `<motion.span className=\"inline-flex\">` with `className` on `<Link>`."
+    ),
+    "style_only": (
+        "VISUAL OVERHAUL ONLY: Upgrade surface elevation, glassmorphism, border hierarchy, spacing rhythm, and typography contrast using repo tokens without adding motion hooks."
+    ),
+    "motion_only": (
+        "MOTION CHOREOGRAPHY ONLY: Keep existing visual layout and classes intact while layering staggered entrances, viewport reveals, and tactile hover/tap springs."
+    ),
+}
+
+
 def build_user_prompt(
     context: RepoDesignContext,
     component: ComponentSlice,
@@ -55,6 +73,7 @@ def build_user_prompt(
 ) -> str:
     payload = {
         "mode": mode,
+        "mode_directive": MODE_GUIDANCE.get(mode, MODE_GUIDANCE["full_upgrade"]),
         "repo_context": context.to_prompt_dict(),
         "target_component": {
             "file_path": component.file_path,
@@ -98,7 +117,8 @@ def generate_upgrade(
             "options": {
                 "num_ctx": 8192,
                 "num_predict": 8192,
-                "temperature": 0.45,
+                "temperature": 0.1,
+            "repeat_penalty": 1.12,
             },
         },
         timeout=httpx.Timeout(300.0, connect=10.0),

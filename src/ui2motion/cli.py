@@ -12,12 +12,28 @@ from rich.syntax import Syntax
 from rich.table import Table
 
 from ui2motion.client import generate_upgrade
-from ui2motion.slicer import slice_tsx_file, splice_component_back
+from ui2motion.slicer import list_jsx_sections, slice_jsx_section, slice_tsx_file, splice_component_back
 from ui2motion.tokens import extract_repo_context
-from ui2motion.verifier import verify_patch
+from ui2motion.verifier import sanitize_motion_output, verify_patch
 
 app = typer.Typer(help="Token-grounded UI visual profile & motion choreography compiler.")
 console = Console()
+
+
+
+def _heal_em_dash_stutter(original_tsx: str, candidate_tsx: str) -> str:
+    """Fix 7B em-dash stutter where 'A—B' gets emitted as 'A—A.'."""
+    import re
+    for m in re.finditer(r">([^<>\n]{8,}?—[^<>\n]{4,}?)<", original_tsx):
+        orig_phrase = m.group(1).strip()
+        prefix = orig_phrase.split("—", 1)[0].strip()
+        if len(prefix) >= 8:
+            candidate_tsx = re.sub(
+                rf">{re.escape(prefix)}\s*—[^<>\n]*?<",
+                f">{orig_phrase}<",
+                candidate_tsx,
+            )
+    return candidate_tsx
 
 
 @app.command()
@@ -47,6 +63,7 @@ def upgrade(
     intent: str = typer.Option(..., "--intent", "-i", help="Visual and/or motion upgrade goal"),
     repo: Path | None = typer.Option(None, "--repo", "-r", help="Repository root (auto-detected if omitted)"),
     component: str | None = typer.Option(None, "--component", "-c", help="Specific PascalCase component name"),
+    section: int | None = typer.Option(None, "--section", "-s", help="1-based top-level JSX section index inside a large page"),
     mode: Literal["full_upgrade", "style_only", "motion_only"] = typer.Option(
         "full_upgrade", "--mode", "-m", help="Upgrade scope"
     ),
@@ -58,38 +75,67 @@ def upgrade(
     repo_path = repo.expanduser().resolve() if repo else _infer_repo_root(target_file)
 
     ctx = extract_repo_context(repo_path)
-    sliced = slice_tsx_file(target_file, component_name=component)
-
-    console.print(
-        f"[bold cyan]Target:[/bold cyan] {sliced.component_name} ({target_file.name}:L{sliced.start_line}-L{sliced.end_line}) "
-        f"| [bold green]Runtime:[/bold green] {ctx.motion_runtime} | [bold magenta]Mode:[/bold magenta] {mode}"
-    )
-
-    active_intent = intent
-    for attempt in range(2):
-        label = (
-            f"Compiling visual & motion plan with {model}..."
-            if attempt == 0
-            else f"Refining patch to satisfy verification checks ({model})..."
+    base_slice = slice_tsx_file(target_file, component_name=component)
+    sec_list = list_jsx_sections(base_slice)
+    if section is not None:
+        targets = [slice_jsx_section(base_slice, section)]
+    elif (base_slice.end_line - base_slice.start_line) > 200 and len(sec_list) >= 2:
+        console.print(
+            f"[bold cyan]Auto-chunking large component[/bold cyan] ({base_slice.end_line - base_slice.start_line + 1} lines) "
+            f"into {len(sec_list)} JSX sections..."
         )
-        with console.status(f"[bold yellow]{label}[/bold yellow]"):
-            result = generate_upgrade(ctx, sliced, intent=active_intent, mode=mode, model=model)
+        targets = [slice_jsx_section(base_slice, idx) for idx, _, _, _ in sec_list]
+    else:
+        targets = [base_slice]
 
-        merged_tsx = splice_component_back(sliced, result.patched_tsx)
-        verification = verify_patch(
-            original_tsx=sliced.full_file_code,
-            patched_tsx=merged_tsx,
-            runtime=ctx.motion_runtime,
-            tsc_bin=ctx.tsc_bin,
-            project_root=ctx.frontend_root,
+    working_code = base_slice.full_file_code
+    result = None
+    verification = None
+
+    for idx_t, target_slice in enumerate(targets):
+        if len(targets) > 1:
+            refreshed = slice_tsx_file(target_file, component_name=component)
+            refreshed.full_file_code = working_code
+            sliced = slice_jsx_section(refreshed, idx_t + 1)
+        else:
+            sliced = target_slice
+
+        console.print(
+            f"[bold cyan]Target:[/bold cyan] {sliced.component_name} ({target_file.name}:L{sliced.start_line}-L{sliced.end_line}) "
+            f"| [bold green]Runtime:[/bold green] {ctx.motion_runtime} | [bold magenta]Mode:[/bold magenta] {mode}"
         )
-        if verification.passed:
+
+        active_intent = intent
+        for attempt in range(2):
+            label = (
+                f"Compiling visual & motion plan with {model}..."
+                if attempt == 0
+                else f"Refining patch to satisfy verification checks ({model})..."
+            )
+            with console.status(f"[bold yellow]{label}[/bold yellow]"):
+                result = generate_upgrade(ctx, sliced, intent=active_intent, mode=mode, model=model)
+
+            candidate_tsx = _heal_em_dash_stutter(working_code, sanitize_motion_output(splice_component_back(sliced, result.patched_tsx)))
+            verification = verify_patch(
+                original_tsx=working_code,
+                patched_tsx=candidate_tsx,
+                runtime=ctx.motion_runtime,
+                tsc_bin=ctx.tsc_bin,
+                project_root=ctx.frontend_root,
+            )
+            if verification.passed:
+                working_code = candidate_tsx
+                break
+            active_intent = (
+                intent
+                + "\n\nFix these verification errors from your previous attempt:\n"
+                + "\n".join(f"- {err}" for err in verification.errors)
+            )
+        if verification is not None and not verification.passed:
             break
-        active_intent = (
-            intent
-            + "\n\nFix these verification errors from your previous attempt:\n"
-            + "\n".join(f"- {err}" for err in verification.errors)
-        )
+
+    merged_tsx = working_code
+    sliced = base_slice
 
     console.print(
         Panel(
