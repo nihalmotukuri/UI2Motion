@@ -183,3 +183,7 @@ def _infer_repo_root(file_path: Path) -> Path:
         if (parent / ".git").exists():
             return parent
     return file_path.parent
+
+
+if __name__ == "__main__":
+    app()

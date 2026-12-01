@@ -86,3 +86,16 @@ export function Hero() {
     assert '<Link className="skald-button"' in sanitized
     res = verify_patch(orig, sanitized, runtime="framer-motion")
     assert res.passed, res.errors
+
+def test_verify_patch_blocks_unused_reduced_motion_var() -> None:
+    orig = "export function Card() { return <div>Hello</div>; }"
+    unused = """
+import { motion, useReducedMotion } from 'framer-motion';
+export function Card() {
+  const reducedMotion = useReducedMotion();
+  return <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }}>Hello</motion.div>;
+}
+"""
+    res = verify_patch(orig, unused, runtime="framer-motion")
+    assert not res.passed
+    assert any("never applied" in e for e in res.errors)

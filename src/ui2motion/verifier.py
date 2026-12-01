@@ -67,6 +67,14 @@ def check_motion_rules(tsx_code: str, runtime: str) -> list[str]:
             errors.append(
                 "Missing reduced-motion accessibility guard (useReducedMotion / gsap.matchMedia / prefers-reduced-motion)."
             )
+        else:
+            rm_decl = re.search(r"const\s+(\w+)\s*=\s*useReducedMotion\s*\(\s*\)", tsx_code)
+            if rm_decl:
+                rm_var = rm_decl.group(1)
+                if len(re.findall(rf"\b{re.escape(rm_var)}\b", tsx_code)) < 2:
+                    errors.append(
+                        f"'{rm_var}' is declared via useReducedMotion() but never applied to any motion prop."
+                    )
 
     return errors
 
