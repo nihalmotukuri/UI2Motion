@@ -89,6 +89,14 @@ AESTHETIC_PROFILES: dict[str, dict] = {
 }
 
 
+EXPRESSIVE_INTENTS = [
+    "Orchestrate staggered whileInView section reveals (viewport once: true) with spring hover/tap micro-interactions on interactive cards and CTAs.",
+    "Upgrade visual depth with layered surface elevation, crisp focus-visible states, and spring-based hover lift (y/scale) + tactile press feedback.",
+    "Choreograph multi-stage hero/header entrance variants (staggerChildren + directional y/scale settle) and smooth AnimatePresence conditional transitions.",
+    "Add expressive scroll-triggered entrance choreography across sibling items with subtle scale/opacity reveals and cohesive repository token styling.",
+    "Introduce shared-element or stateful interactive transitions (spring physics, hover arrow/icon micro-shifts, and elevated card borders) while preserving all layout structure.",
+]
+
 def _load_all_seeds(harvested_path: Path) -> list[dict]:
     seeds: list[dict] = list(SEED_COMPONENTS)
     if harvested_path.exists():
@@ -142,7 +150,7 @@ def _call_teacher(
                         "messages": messages,
                         "format": UI2MotionResponse.model_json_schema(),
                         "stream": False,
-                        "options": {"num_ctx": 8192, "temperature": 0.4},
+                        "options": {"num_ctx": 8192, "num_predict": 8192, "temperature": 0.65},
                     },
                     timeout=300.0,
                 )
@@ -273,8 +281,8 @@ def build(
         for _ in track(range(count), description="Distilling & verifying dataset..."):
             seed = random.choice(all_seeds)
             profile_name = random.choice(profile_names)
-            runtime = random.choice(runtimes)
-            mode = random.choice(modes)
+            runtime = random.choices(runtimes, weights=[0.60, 0.25, 0.15], k=1)[0]
+            mode = random.choices(modes, weights=[0.65, 0.20, 0.15], k=1)[0]
             profile = AESTHETIC_PROFILES[profile_name]
 
             installed = (
@@ -303,7 +311,7 @@ def build(
                     "helper_components": seed.get("helper_components", []),
                     "source_tsx": seed["source"],
                 },
-                "intent": seed["intent"],
+                "intent": random.choice(EXPRESSIVE_INTENTS) if random.random() < 0.75 else seed["intent"],
             }
             user_prompt = (
                 "Compile the visual and motion upgrade for this React/TypeScript component.\n"

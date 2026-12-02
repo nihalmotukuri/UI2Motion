@@ -20,7 +20,7 @@ BASE_MODEL = "Qwen/Qwen2.5-Coder-7B-Instruct"
 DATASET_PATH = "dataset/train.jsonl"
 OUTPUT_DIR = "outputs/ui2motion-7b-lora"
 GGUF_EXPORT_DIR = "outputs/ui2motion-7b-gguf"
-MAX_SEQ_LENGTH = 8192
+MAX_SEQ_LENGTH = 4096
 
 
 def main() -> None:
@@ -71,11 +71,11 @@ def main() -> None:
             max_length=MAX_SEQ_LENGTH,
             dataset_num_proc=2,
             packing=False,
-            per_device_train_batch_size=2,
-            gradient_accumulation_steps=4,
+            per_device_train_batch_size=1,
+            gradient_accumulation_steps=8,
             warmup_steps=15,
             num_train_epochs=3,
-            learning_rate=2e-4,
+            learning_rate=1.5e-4,
             fp16=not is_bfloat16_supported(),
             bf16=is_bfloat16_supported(),
             logging_steps=5,
@@ -84,11 +84,15 @@ def main() -> None:
             lr_scheduler_type="cosine",
             seed=3407,
             output_dir=OUTPUT_DIR,
+            save_strategy="steps",
+            save_steps=40,
+            save_total_limit=2,
             report_to="none",
         ),
     )
 
-    trainer.train()
+    has_ckpt = any(Path(OUTPUT_DIR).glob("checkpoint-*"))
+    trainer.train(resume_from_checkpoint=has_ckpt)
 
     model.save_pretrained(OUTPUT_DIR)
     tokenizer.save_pretrained(OUTPUT_DIR)
